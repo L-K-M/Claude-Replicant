@@ -55,8 +55,12 @@ notarized, so macOS blocks its first launch:
 
 ## How it works
 
-Claude Desktop (`/Applications/Claude.app`) is an Electron app. For isolated
-profiles, Claude Replicant spawns `/Applications/Claude.app/Contents/MacOS/Claude` directly with
+Claude Replicant looks for each app in `/Applications`, then in
+`~/Applications`. It launches the first supported copy and recognizes
+running profiles from either folder.
+
+Claude Desktop is an Electron app. For isolated profiles, Claude Replicant
+spawns its `Contents/MacOS/Claude` executable directly with
 `--user-data-dir=<profile directory>` to select independent Desktop storage.
 It also sets `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` to
 `<profile directory>/.claude`, keeping Code configuration and its credential
@@ -94,9 +98,9 @@ separately launched Claude Desktop instances keep running.
 
 ### ChatGPT
 
-The current ChatGPT app (`/Applications/ChatGPT.app`, bundle identifier
-`com.openai.codex`) is also an Electron app. For isolated profiles, Claude
-Replicant runs `Contents/MacOS/ChatGPT` with
+The current ChatGPT app (bundle identifier `com.openai.codex`) is also an
+Electron app. For isolated profiles, Claude Replicant runs its
+`Contents/MacOS/ChatGPT` executable with
 `CODEX_ELECTRON_USER_DATA_PATH` and `--user-data-dir=` both set to the
 profile directory, and `CODEX_HOME` set to `<profile directory>/.codex`.
 Packaged ChatGPT replaces the switch with the variable and keeps
@@ -209,9 +213,11 @@ Deleting a profile only removes it from the list — the data directory stays
 on disk so nothing is lost. Folders no profile uses appear under **Unlisted
 Data** at the bottom of the list: **Restore** lists one again with its
 sign-in intact, and **Move to Trash…** removes it (undoable with **⌘Z**).
-This also recovers every profile if `profiles.json` is ever lost. Settings (**⌘,**) shows the Claude.app and ChatGPT.app
-locations with a **Choose…** picker if either is not installed in
-`/Applications`; the chosen paths persist across launches.
+This also recovers every profile if `profiles.json` is ever lost.
+
+In Settings (**⌘,**), use **Choose…** to select a specific copy of Claude
+or ChatGPT. Replicant remembers your choice and uses only that location
+until you click **Reset to Default** to restore automatic lookup.
 
 ## Tests
 
@@ -236,9 +242,9 @@ real Claude instances against throwaway scratch directories under `/tmp`,
 verifies two processes, two windows, and two independently populated data
 directories, then stops both and verifies clean termination (a second variant
 verifies leftover-instance reconciliation across an app relaunch). A ChatGPT
-variant does the same with two ChatGPT profiles and is skipped unless the
-current ChatGPT app is in `/Applications`. It is
-gated so ordinary test runs never spawn real applications — either
+variant does the same with two ChatGPT profiles and skips if it cannot find
+a supported copy. The tests look in `/Applications`, then `~/Applications`.
+Ordinary test runs never spawn real applications. Either
 `CLAUDE_MANY_SMOKE=1` or the flag file below opts in (xcodebuild does not
 reliably pass env vars to hosted test processes, so the flag file is the
 dependable route):

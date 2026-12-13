@@ -28,7 +28,8 @@ final class ProfileManager {
     /// `updateRelaunchWindow` passes.
     @ObservationIgnored private var recentExits: [UUID: (installed: String?, date: Date)] = [:]
     private var closedForUpdateIDs: [UUID] = []
-    private var bundleURLs: [ManagedApp: URL]
+    private let applicationDirectories: ApplicationDirectories
+    private var bundleOverrides: [ManagedApp: URL] = [:]
     /// Why profiles.json could not be opened at all (as opposed to decoded),
     /// or could not be kept safely before rewriting. Saving would replace
     /// it, so changes are refused until a later load succeeds.
@@ -36,7 +37,7 @@ final class ProfileManager {
 
     /// Bundle checks as of the last refresh, for views: rendering must not
     /// read Info.plist from disk. `bundleStatus(for:)` checks now.
-    private var knownBundleStatuses: [ManagedApp: AppBundleStatus] = [:]
+    private var knownBundles: [ManagedApp: BundleLookup] = [:]
 
     /// Entries to open when Claude Replicant starts. Default entries can be
     /// marked too, so the set lives in defaults rather than profiles.json.
@@ -115,21 +116,36 @@ final class ProfileManager {
         appSupportDirectory.appendingPathComponent("Profiles", isDirectory: true)
 
     func bundleURL(for app: ManagedApp) -> URL {
-        bundleURLs[app] ?? app.defaultBundleURL
+        lastKnownBundle(for: app).url
+    }
+
+    func hasBundleOverride(for app: ManagedApp) -> Bool {
+        bundleOverrides[app] != nil
+    }
+
+    private func lookupBundle(for app: ManagedApp) -> BundleLookup {
+        app.locateBundle(in: applicationDirectories, override: bundleOverrides[app])
     }
 
     func bundleStatus(for app: ManagedApp) -> AppBundleStatus {
-        app.bundleStatus(at: bundleURL(for: app))
+        lookupBundle(for: app).status
     }
 
     func lastKnownBundleStatus(for app: ManagedApp) -> AppBundleStatus {
-        knownBundleStatuses[app] ?? bundleStatus(for: app)
+        lastKnownBundle(for: app).status
+    }
+
+    private func lastKnownBundle(for app: ManagedApp) -> BundleLookup {
+        // Initialized for every ManagedApp, even when neither folder contains it.
+        knownBundles[app]!
     }
 
     /// Writes only on change: every write invalidates the views that read it.
-    private func recordBundleStatus(_ status: AppBundleStatus, for app: ManagedApp) {
-        guard knownBundleStatuses[app] != status else { return }
-        knownBundleStatuses[app] = status
+    @discardableResult
+    private func refreshBundle(for app: ManagedApp) -> BundleLookup {
+        let bundle = lookupBundle(for: app)
+        if knownBundles[app] != bundle { knownBundles[app] = bundle }
+        return bundle
     }
 
     // MARK: Init
@@ -142,6 +158,7 @@ final class ProfileManager {
         launcher: any ClaudeLauncher = RealClaudeLauncher(),
         claudeBundleURL: URL? = nil,
         chatGPTBundleURL: URL? = nil,
+        applicationDirectories: ApplicationDirectories = .standard,
         defaults: UserDefaults? = nil,
         dataRootDirectory: URL = ProfileManager.profilesRootDirectory,
         trash: FileTrash = .system,
@@ -150,36 +167,26 @@ final class ProfileManager {
         self.store = store
             ?? ProfileStore(fileURL: Self.appSupportDirectory.appendingPathComponent("profiles.json"))
         self.launcher = launcher
+        self.applicationDirectories = applicationDirectories
         self.defaults = defaults ?? .standard
         self.dataRootDirectory = dataRootDirectory
         self.trash = trash
         self.stopTimeline = stopTimeline
 
-        var bundleURLs: [ManagedApp: URL] = [:]
-        for app in ManagedApp.allCases {
-            bundleURLs[app] = Self.storedBundleURL(for: app, in: self.defaults)
-        }
-        // Tests inject scratch bundles; the app uses stored or default locations.
-        if let claudeBundleURL { bundleURLs[.claude] = claudeBundleURL }
-        if let chatGPTBundleURL { bundleURLs[.chatGPT] = chatGPTBundleURL }
-        self.bundleURLs = bundleURLs
-
         let launchIDs = self.defaults.stringArray(forKey: Self.launchProfilesDefaultsKey) ?? []
         launchProfileIDs = Set(launchIDs.compactMap(UUID.init(uuidString:)))
 
-        // After every stored property is set: these are observed accessors.
+        // Keep explicit choices separate so a new install or move is picked
+        // up on the next scan without saving an automatic result to defaults.
+        bundleOverrides[.claude] = claudeBundleURL
+        bundleOverrides[.chatGPT] = chatGPTBundleURL
         for app in ManagedApp.allCases {
-            knownBundleStatuses[app] = app.bundleStatus(at: self.bundleURLs[app] ?? app.defaultBundleURL)
+            if bundleOverrides[app] == nil, let path = self.defaults.string(forKey: app.bundlePathDefaultsKey),
+               !path.isEmpty {
+                bundleOverrides[app] = URL(fileURLWithPath: path, isDirectory: true)
+            }
+            refreshBundle(for: app)
         }
-    }
-
-    /// Only written when the user picks a location other than the default.
-    private static func storedBundleURL(for app: ManagedApp, in defaults: UserDefaults) -> URL {
-        guard let path = defaults.string(forKey: app.bundlePathDefaultsKey),
-              !path.isEmpty else {
-            return app.defaultBundleURL
-        }
-        return URL(fileURLWithPath: path, isDirectory: true)
     }
 
     // MARK: Load / persist
@@ -293,15 +300,16 @@ final class ProfileManager {
         }
         releaseUnlistedBuiltIns()
         for app in ManagedApp.allCases {
-            recordBundleStatus(bundleStatus(for: app), for: app)
+            refreshBundle(for: app)
         }
         refreshInstalledVersions()
 
         // Classic or another app at the configured path cannot be started,
         // so never manage instances running from it either.
-        for app in listedApps where lastKnownBundleStatus(for: app).isApp {
-            let executable = bundleURL(for: app).appendingPathComponent(app.executablePath)
-            for handle in launcher.runningHandles(app: app, executable: executable) {
+        for app in listedApps {
+            let executables = lastKnownBundle(for: app).discoveryURLs.map { $0.appendingPathComponent(app.executablePath) }
+            guard !executables.isEmpty else { continue }
+            for handle in launcher.runningHandles(app: app, executables: executables) {
                 guard handle.isRunning,
                       let id = profileID(owning: handle.location, app: app),
                       handles[id] == nil else { continue }
@@ -588,8 +596,9 @@ final class ProfileManager {
     private func instanceDataDirectories() -> Set<String> {
         var directories: Set<String> = []
         for app in ManagedApp.allCases {
-            let executable = bundleURL(for: app).appendingPathComponent(app.executablePath)
-            for handle in launcher.runningHandles(app: app, executable: executable) {
+            let bundles = app.bundleURLs(in: applicationDirectories, override: bundleOverrides[app])
+            let executables = bundles.map { $0.appendingPathComponent(app.executablePath) }
+            for handle in launcher.runningHandles(app: app, executables: executables) {
                 if let directory = handle.dataDirectory { directories.insert(Self.comparablePath(directory)) }
             }
         }
@@ -735,18 +744,16 @@ final class ProfileManager {
 
     /// The app's bundle, or the reason it cannot start an instance now.
     private func launchableBundle(for app: ManagedApp) throws -> URL {
-        let bundle = bundleURL(for: app)
-        let status = app.bundleStatus(at: bundle)
-        recordBundleStatus(status, for: app)
-        switch status {
+        let bundle = refreshBundle(for: app)
+        switch bundle.status {
         case .available:
-            return bundle
+            return bundle.url
         case .missing:
-            throw ProfileManagerError.bundleMissing(app: app, path: bundle.path)
+            throw ProfileManagerError.bundleMissing(app: app, path: bundleOverrides[app]?.path)
         case .unsupported:
-            throw ProfileManagerError.unsupportedBundle(app: app, path: bundle.path)
+            throw ProfileManagerError.unsupportedBundle(app: app, path: bundle.url.path)
         case .otherApp:
-            throw ProfileManagerError.otherApp(app: app, path: bundle.path)
+            throw ProfileManagerError.otherApp(app: app, path: bundle.url.path)
         }
     }
 
@@ -986,7 +993,7 @@ final class ProfileManager {
         // An unsupported build (ChatGPT Classic) has no version worth
         // tracking: its instances cannot be restarted from here.
         for app in ManagedApp.allCases {
-            let version = bundleStatus(for: app) == .unsupported ? nil : app.bundleVersion(at: bundleURL(for: app))
+            let version = lastKnownBundleStatus(for: app) == .available ? app.bundleVersion(at: bundleURL(for: app)) : nil
             if installedVersions[app] != version { installedVersions[app] = version }
         }
 
@@ -1052,17 +1059,16 @@ final class ProfileManager {
 
     // MARK: Settings
 
-    /// Updates an app's location and persists it. An empty path (or the
-    /// default path) clears the override so the standard location is used.
+    /// A chosen path stays pinned until the user restores automatic lookup.
     func setBundlePath(_ path: String, for app: ManagedApp) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != app.defaultBundleURL.path else {
+        guard !trimmed.isEmpty else {
             resetBundlePath(for: app)
             return
         }
         defaults.set(trimmed, forKey: app.bundlePathDefaultsKey)
-        bundleURLs[app] = URL(fileURLWithPath: trimmed, isDirectory: true)
-        recordBundleStatus(bundleStatus(for: app), for: app)
+        bundleOverrides[app] = URL(fileURLWithPath: trimmed, isDirectory: true)
+        refreshBundle(for: app)
     }
 
     func setBundleURL(_ url: URL, for app: ManagedApp) {
@@ -1071,8 +1077,8 @@ final class ProfileManager {
 
     func resetBundlePath(for app: ManagedApp) {
         defaults.removeObject(forKey: app.bundlePathDefaultsKey)
-        bundleURLs[app] = app.defaultBundleURL
-        recordBundleStatus(bundleStatus(for: app), for: app)
+        bundleOverrides[app] = nil
+        refreshBundle(for: app)
     }
 
     func report(_ error: any Error) {
@@ -1162,7 +1168,7 @@ final class ProfileManager {
 enum ProfileManagerError: LocalizedError, Equatable {
     case invalidLabel
     case profileNotFound
-    case bundleMissing(app: ManagedApp, path: String)
+    case bundleMissing(app: ManagedApp, path: String?)
     case unsupportedBundle(app: ManagedApp, path: String)
     case otherApp(app: ManagedApp, path: String)
     case stopInProgress
@@ -1179,7 +1185,8 @@ enum ProfileManagerError: LocalizedError, Equatable {
         case .profileNotFound:
             return "That profile no longer exists."
         case .bundleMissing(let app, let path):
-            return "\(app.bundleName) was not found at \(path). Install \(app.productName) or fix the path in Settings."
+            let location = path.map { "at \($0)" } ?? "in /Applications or ~/Applications"
+            return "\(app.bundleName) was not found \(location). Install \(app.productName) or fix the path in Settings."
         case .unsupportedBundle(let app, let path):
             return "The app at \(path) cannot run separate \(app.name) profiles. ChatGPT Classic is not supported; install the current \(app.productName) app or fix the path in Settings."
         case .otherApp(let app, let path):

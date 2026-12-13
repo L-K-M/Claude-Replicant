@@ -155,7 +155,8 @@ struct ContentView: View {
             detail = "The app at \(path) is not \(app.productName). \(app.name) profiles cannot start until you locate it."
         case .missing, .available:
             title = "\(app.bundleName) was not found"
-            detail = "Expected at \(path). \(app.name) profiles cannot start until you locate it."
+            let locations = manager.hasBundleOverride(for: app) ? "Expected at \(path)." : "Checked /Applications and ~/Applications."
+            detail = "\(locations) \(app.name) profiles cannot start until you locate it."
         }
         return HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")

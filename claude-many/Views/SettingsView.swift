@@ -101,6 +101,7 @@ struct SettingsView: View {
     private func applicationSection(for app: ManagedApp) -> some View {
         let bundle = manager.bundleURL(for: app)
         let status = manager.lastKnownBundleStatus(for: app)
+        let isAutomatic = !manager.hasBundleOverride(for: app)
         return Section("\(app.name) Application") {
             LabeledContent(app.bundleName) {
                 HStack(spacing: 8) {
@@ -109,7 +110,7 @@ struct SettingsView: View {
                             .resizable()
                             .frame(width: 20, height: 20)
                     }
-                    Text(MacPlatform.homeRelativePath(of: bundle))
+                    Text(isAutomatic && status == .missing ? "/Applications, ~/Applications" : MacPlatform.homeRelativePath(of: bundle))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -125,7 +126,7 @@ struct SettingsView: View {
                 Button("Reset to Default") {
                     manager.resetBundlePath(for: app)
                 }
-                .disabled(bundle == app.defaultBundleURL)
+                .disabled(isAutomatic)
                 Spacer()
                 Label(
                     statusTitle(status),

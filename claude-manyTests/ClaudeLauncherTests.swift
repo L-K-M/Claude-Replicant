@@ -55,6 +55,41 @@ final class ClaudeLauncherTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: manager.store.fileURL.path))
     }
 
+    func testDiscoveryFindsInstancesFromBothApplicationsFolders() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directories = ApplicationDirectories(system: root.appendingPathComponent("Applications"),
+                                                 user: root.appendingPathComponent("Home/Applications"))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = ProfileManager(store: ProfileStore(fileURL: root.appendingPathComponent("profiles.json")),
+                                     applicationDirectories: directories, defaults: defaults,
+                                     dataRootDirectory: root.appendingPathComponent("Profiles"))
+        let profile = try manager.addProfile(named: "Work")
+        var processes: [Process] = []
+        defer {
+            for process in processes where process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+            }
+        }
+        for folder in [directories.system, directories.user] {
+            let bundle = folder.appendingPathComponent("Claude.app")
+            try TestBundle.make(at: bundle)
+            let process = Process()
+            process.executableURL = try makeWaitingExecutable(named: "Claude", root: bundle.appendingPathComponent("Contents/MacOS"))
+            process.arguments = folder == directories.user ? ["--user-data-dir=\(profile.dataDirectory.path)"] : []
+            process.environment = [:]
+            try process.run()
+            processes.append(process)
+        }
+
+        manager.refreshRunningProcesses()
+        XCTAssertTrue(manager.isRunning(id: ClaudeProfile.standard.id))
+        XCTAssertTrue(manager.isRunning(id: profile.id))
+    }
+
     func testDiscoveryAndStopIgnoreLegacyEnvironmentOnlyProcesses() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("claude-many-discovery-\(UUID().uuidString)", isDirectory: true)
@@ -89,7 +124,7 @@ final class ClaudeLauncherTests: XCTestCase {
         try other.run()
         try legacy.run()
         try standard.run()
-        let handles = RealClaudeLauncher().runningHandles(app: .claude, executable: executable)
+        let handles = RealClaudeLauncher().runningHandles(app: .claude, executables: [executable])
         XCTAssertEqual(Set(handles.map(\.processIdentifier)),
                        [isolated.processIdentifier, other.processIdentifier, standard.processIdentifier])
         let standardHandle = handles.first { $0.processIdentifier == standard.processIdentifier }
@@ -178,7 +213,7 @@ final class ClaudeLauncherTests: XCTestCase {
             try process.run()
         }
 
-        let handles = RealClaudeLauncher().runningHandles(app: .chatGPT, executable: executable)
+        let handles = RealClaudeLauncher().runningHandles(app: .chatGPT, executables: [executable])
         XCTAssertEqual(Set(handles.map(\.processIdentifier)),
                        [isolated.processIdentifier, standard.processIdentifier])
         let isolatedHandle = try XCTUnwrap(handles.first { $0.processIdentifier == isolated.processIdentifier })

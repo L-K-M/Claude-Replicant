@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.3.0 - 2026-12-27
+
 - Run isolated ChatGPT profiles next to Claude ones. Only the current
   ChatGPT app (`com.openai.codex`) is supported; ChatGPT Classic is refused.
   Default ChatGPT appears with the first ChatGPT profile.

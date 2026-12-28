@@ -252,7 +252,7 @@ xcodebuild -project claude-many.xcodeproj -scheme claude-many \
 ## Developing
 
 Standard branch → pull request flow on `main`; CI runs the unit tests and a
-universal Release build on every push. `scripts/release.sh X.Y.Z --push`
+universal Release build when started by hand. `scripts/release.sh X.Y.Z --push`
 cuts a tagged release that GitHub Actions turns into ZIP and DMG assets on
 a draft GitHub release. The gated live smoke test is described under
 [Tests](#tests).

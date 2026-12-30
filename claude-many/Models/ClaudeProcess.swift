@@ -31,8 +31,8 @@ extension ClaudeProcessHandle {
 /// this with a fake that records launches.
 protocol ClaudeLauncher: Sendable {
     func launch(app: ManagedApp, executable: URL, location: ClaudeInstanceLocation) throws -> ClaudeProcessHandle
-    /// Current-user standard and isolated instances of `app` running `executable`.
-    func runningHandles(app: ManagedApp, executable: URL) -> [ClaudeProcessHandle]
+    /// Current-user standard and isolated instances running any of the app's executables.
+    func runningHandles(app: ManagedApp, executables: [URL]) -> [ClaudeProcessHandle]
     /// Brings the process's windows to the front (double-click "Open").
     @MainActor func activate(handle: ClaudeProcessHandle)
 }
@@ -62,10 +62,10 @@ struct RealClaudeLauncher: ClaudeLauncher {
     }
 
     /// Ambiguous launches are excluded; see `ClaudeLaunchConfiguration.location(of:app:)`.
-    func runningHandles(app: ManagedApp, executable: URL) -> [ClaudeProcessHandle] {
-        let target = executable.resolvingSymlinksInPath().path
+    func runningHandles(app: ManagedApp, executables: [URL]) -> [ClaudeProcessHandle] {
+        let targets = Set(executables.map { $0.resolvingSymlinksInPath().path })
         // The name the process was exec'd by: the bundle path or its resolved target.
-        let commandNames = Set([target, executable.path].map(Self.commandName(forExecutable:)))
+        let commandNames = Set(targets.union(executables.map(\.path)).map(Self.commandName(forExecutable:)))
         var result: [ClaudeProcessHandle] = []
         for (pid, startTime, command) in Self.allProcesses() {
             // Runs every 2 s on the main actor: the kernel's command name rules
@@ -73,11 +73,13 @@ struct RealClaudeLauncher: ClaudeLauncher {
             // candidates get their path, argv, and environment read. APFS is
             // usually case-insensitive, so `claude` may run `Claude`.
             guard commandNames.contains(where: { $0.caseInsensitiveCompare(command) == .orderedSame }) else { continue }
-            if let path = Self.executablePath(for: pid), !Self.executableMatches(path, target: target) {
-                continue
+            // Both sources must identify the same copy when both are available.
+            let path = Self.executablePath(for: pid)
+            let matches = targets.filter { target in
+                path.map { Self.executableMatches($0, target: target) } ?? true
             }
-            guard let info = Self.processInfo(for: pid),
-                   Self.executableMatches(info.executablePath, target: target),
+            guard !matches.isEmpty, let info = Self.processInfo(for: pid),
+                  matches.contains(where: { Self.executableMatches(info.executablePath, target: $0) }),
                   let location = ClaudeLaunchConfiguration.location(of: info, app: app) else {
                 continue
             }

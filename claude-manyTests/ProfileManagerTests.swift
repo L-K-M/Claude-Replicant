@@ -16,7 +16,7 @@ final class FakeClaudeLauncher: ClaudeLauncher, @unchecked Sendable {
     private(set) var launches: [LaunchRecord] = []
     private(set) var launchedHandles: [FakeClaudeProcess] = []
     var shouldThrow: (any Error)?
-    /// Handles `runningHandles(app:executable:)` returns for their app,
+    /// Handles `runningHandles(app:executables:)` returns for their app,
     /// simulating live processes discovered at load time (e.g. left over
     /// from a relaunch).
     var runningHandlesToReturn: [FakeClaudeProcess] = []
@@ -43,7 +43,7 @@ final class FakeClaudeLauncher: ClaudeLauncher, @unchecked Sendable {
         return handle
     }
 
-    func runningHandles(app: ManagedApp, executable: URL) -> [ClaudeProcessHandle] {
+    func runningHandles(app: ManagedApp, executables: [URL]) -> [ClaudeProcessHandle] {
         discoveryCalls += 1
         return runningHandlesToReturn.filter { $0.app == app }
     }
@@ -136,12 +136,16 @@ final class ProfileManagerTests: XCTestCase {
         )
     }
 
-    /// A manager that resolves the Claude.app location from defaults alone,
-    /// like the real app does.
+    private var applicationDirectories: ApplicationDirectories {
+        ApplicationDirectories(system: tempDir.appendingPathComponent("Applications", isDirectory: true),
+                               user: tempDir.appendingPathComponent("Home/Applications", isDirectory: true))
+    }
+
     private func makeManagerWithoutBundleOverride() -> ProfileManager {
         ProfileManager(
             store: ProfileStore(fileURL: tempDir.appendingPathComponent("profiles.json")),
             launcher: launcher,
+            applicationDirectories: applicationDirectories,
             defaults: defaults,
             dataRootDirectory: tempDir.appendingPathComponent("Profiles")
         )
@@ -1151,16 +1155,88 @@ final class ProfileManagerTests: XCTestCase {
     }
 
     func testBundlePathResetClearsPersistence() throws {
+        let userBundle = applicationDirectories.user.appendingPathComponent("Claude.app", isDirectory: true)
+        try TestBundle.make(at: userBundle)
+        manager = makeManagerWithoutBundleOverride()
         manager.setBundlePath("/opt/Claude.app", for: .claude)
+        XCTAssertTrue(manager.hasBundleOverride(for: .claude))
+        XCTAssertEqual(manager.lastKnownBundleStatus(for: .claude), .missing)
         manager.resetBundlePath(for: .claude)
-        XCTAssertEqual(manager.bundleURL(for: .claude), ManagedApp.claude.defaultBundleURL)
+        XCTAssertFalse(manager.hasBundleOverride(for: .claude))
+        XCTAssertEqual(manager.bundleURL(for: .claude), userBundle)
 
         let reloaded = makeManagerWithoutBundleOverride()
-        XCTAssertEqual(reloaded.bundleURL(for: .claude), ManagedApp.claude.defaultBundleURL)
+        XCTAssertEqual(reloaded.bundleURL(for: .claude), userBundle)
     }
 
-    func testBundlePathDefaultsToApplications() {
-        XCTAssertEqual(makeManagerWithoutBundleOverride().bundleURL(for: .claude),
-                       ManagedApp.claude.defaultBundleURL)
+    func testAutoDiscoveryFollowsInstallsAndMovesWithoutSavingAChoice() throws {
+        let system = applicationDirectories.system.appendingPathComponent("Claude.app", isDirectory: true)
+        let user = applicationDirectories.user.appendingPathComponent("Claude.app", isDirectory: true)
+        manager = makeManagerWithoutBundleOverride()
+        XCTAssertEqual(manager.bundleURL(for: .claude), system)
+        XCTAssertEqual(manager.lastKnownBundleStatus(for: .claude), .missing)
+        XCTAssertThrowsError(try manager.start(id: ClaudeProfile.standard.id)) {
+            XCTAssertTrue($0.localizedDescription.contains("/Applications or ~/Applications"))
+        }
+
+        try TestBundle.make(at: user)
+        XCTAssertEqual(manager.lastKnownBundleStatus(for: .claude), .missing)
+        manager.refreshRunningProcesses()
+        XCTAssertEqual(manager.bundleURL(for: .claude), user)
+        XCTAssertEqual(manager.lastKnownBundleStatus(for: .claude), .available)
+        XCTAssertFalse(manager.hasBundleOverride(for: .claude))
+        XCTAssertNil(defaults.string(forKey: ManagedApp.claude.bundlePathDefaultsKey))
+
+        try TestBundle.make(at: system)
+        manager.refreshRunningProcesses()
+        XCTAssertEqual(manager.bundleURL(for: .claude), system)
+        try FileManager.default.removeItem(at: system)
+        try manager.start(id: ClaudeProfile.standard.id)
+        XCTAssertEqual(launcher.launches.first?.executable, user.appendingPathComponent("Contents/MacOS/Claude"))
+    }
+
+    func testChoosingTheUserCopyOverridesTheSystemCopyUntilReset() throws {
+        let system = applicationDirectories.system.appendingPathComponent("Claude.app", isDirectory: true)
+        let user = applicationDirectories.user.appendingPathComponent("Claude.app", isDirectory: true)
+        try TestBundle.make(at: system)
+        try TestBundle.make(at: user)
+        manager.setBundleURL(user, for: .claude)
+
+        let reloaded = makeManagerWithoutBundleOverride()
+        reloaded.refreshRunningProcesses()
+        XCTAssertEqual(reloaded.bundleURL(for: .claude), user)
+        reloaded.resetBundlePath(for: .claude)
+        XCTAssertEqual(reloaded.bundleURL(for: .claude), system)
+    }
+
+    func testAutomaticLookupSkipsWrongAppAndChatGPTClassic() throws {
+        let system = applicationDirectories.system
+        let user = applicationDirectories.user
+        try TestBundle.make(at: system.appendingPathComponent("Claude.app"), identifier: "com.apple.Safari")
+        try TestBundle.make(at: system.appendingPathComponent("ChatGPT.app"), identifier: "com.openai.chat")
+        try TestBundle.make(at: user.appendingPathComponent("Claude.app"))
+        try TestBundle.make(at: user.appendingPathComponent("ChatGPT.app"), identifier: "com.openai.codex")
+
+        manager = makeManagerWithoutBundleOverride()
+        try manager.addProfile(named: "Work", app: .chatGPT)
+        manager.startAll()
+        XCTAssertEqual(launcher.launches.map(\.executable), [
+            user.appendingPathComponent("Claude.app/Contents/MacOS/Claude"),
+            user.appendingPathComponent("ChatGPT.app/Contents/MacOS/ChatGPT"),
+            user.appendingPathComponent("ChatGPT.app/Contents/MacOS/ChatGPT")
+        ])
+    }
+
+    func testUnsupportedUserInstallIsReportedWhenSystemCopyIsMissing() throws {
+        let user = applicationDirectories.user.appendingPathComponent("ChatGPT.app", isDirectory: true)
+        try TestBundle.make(at: user, identifier: "com.openai.chat")
+        manager = makeManagerWithoutBundleOverride()
+        XCTAssertEqual(manager.bundleURL(for: .chatGPT), user)
+        XCTAssertEqual(manager.lastKnownBundleStatus(for: .chatGPT), .unsupported)
+        let profile = try manager.addProfile(named: "Work", app: .chatGPT)
+        XCTAssertThrowsError(try manager.start(id: profile.id)) {
+            XCTAssertEqual($0 as? ProfileManagerError, .unsupportedBundle(app: .chatGPT, path: user.path))
+        }
+        XCTAssertTrue(launcher.launches.isEmpty)
     }
 }

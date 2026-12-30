@@ -43,7 +43,7 @@ final class SmokeTests: XCTestCase {
         let manager = ProfileManager(
             store: ProfileStore(fileURL: root.appendingPathComponent("profiles.json")),
             launcher: RealClaudeLauncher(),
-            claudeBundleURL: ManagedApp.claude.defaultBundleURL,
+            claudeBundleURL: ManagedApp.claude.locateBundle().url,
             dataRootDirectory: root.appendingPathComponent("Profiles")
         )
         XCTAssertEqual(manager.bundleStatus(for: .claude), .available, "Claude.app must be installed for the smoke test")
@@ -99,8 +99,7 @@ final class SmokeTests: XCTestCase {
     }
 
     /// The ChatGPT counterpart: two isolated instances, each with its own
-    /// userData and CODEX_HOME. Skipped unless the current ChatGPT app is in
-    /// /Applications; ChatGPT Classic cannot run profiles.
+    /// userData and CODEX_HOME. ChatGPT Classic cannot run profiles.
     func testSmokeTwoIsolatedChatGPTInstances() throws {
         let envGate = ProcessInfo.processInfo.environment["CLAUDE_MANY_SMOKE"] == "1"
         try XCTSkipUnless(
@@ -116,11 +115,11 @@ final class SmokeTests: XCTestCase {
         let manager = ProfileManager(
             store: ProfileStore(fileURL: root.appendingPathComponent("profiles.json")),
             launcher: RealClaudeLauncher(),
-            chatGPTBundleURL: ManagedApp.chatGPT.defaultBundleURL,
+            chatGPTBundleURL: ManagedApp.chatGPT.locateBundle().url,
             dataRootDirectory: root.appendingPathComponent("Profiles")
         )
         try XCTSkipUnless(manager.bundleStatus(for: .chatGPT) == .available,
-                          "The current ChatGPT app must be installed in /Applications.")
+                          "Install the current ChatGPT app in /Applications or ~/Applications.")
 
         let p1 = try manager.addProfile(named: "Smoke One", app: .chatGPT)
         let p2 = try manager.addProfile(named: "Smoke Two", app: .chatGPT)
@@ -180,7 +179,7 @@ final class SmokeTests: XCTestCase {
             ProfileManager(
                 store: store,
                 launcher: RealClaudeLauncher(),
-                claudeBundleURL: ManagedApp.claude.defaultBundleURL,
+                claudeBundleURL: ManagedApp.claude.locateBundle().url,
                 dataRootDirectory: dataRoot
             )
         }

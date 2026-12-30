@@ -202,17 +202,21 @@ final class ChatGPTProfileTests: XCTestCase {
         }
     }
 
-    func testBundleLocationsArePersistedPerApp() {
+    func testBundleLocationsArePersistedPerApp() throws {
+        try makeChatGPTBundle(identifier: Self.currentBundleIdentifier)
+        try TestBundle.make(at: root.appendingPathComponent("Claude.app"))
         manager.setBundlePath("/opt/ChatGPT.app", for: .chatGPT)
         XCTAssertEqual(makeManagerFromDefaults().bundleURL(for: .chatGPT).path, "/opt/ChatGPT.app")
-        XCTAssertEqual(makeManagerFromDefaults().bundleURL(for: .claude), ManagedApp.claude.defaultBundleURL)
+        XCTAssertEqual(makeManagerFromDefaults().bundleURL(for: .claude), root.appendingPathComponent("Claude.app"))
 
         manager.resetBundlePath(for: .chatGPT)
-        XCTAssertEqual(makeManagerFromDefaults().bundleURL(for: .chatGPT), ManagedApp.chatGPT.defaultBundleURL)
+        XCTAssertEqual(makeManagerFromDefaults().bundleURL(for: .chatGPT), root.appendingPathComponent("ChatGPT.app"))
     }
 
     /// Resolves both app locations from defaults alone, like the real app.
     private func makeManagerFromDefaults() -> ProfileManager {
-        ProfileManager(store: manager.store, launcher: launcher, defaults: defaults, dataRootDirectory: root)
+        ProfileManager(store: manager.store, launcher: launcher,
+                       applicationDirectories: ApplicationDirectories(system: root.appendingPathComponent("System"), user: root),
+                       defaults: defaults, dataRootDirectory: root)
     }
 }

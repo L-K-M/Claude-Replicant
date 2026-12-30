@@ -1,5 +1,22 @@
 import Foundation
 
+struct ApplicationDirectories {
+    let system: URL
+    let user: URL
+
+    static let standard = ApplicationDirectories(
+        system: URL(fileURLWithPath: "/Applications", isDirectory: true),
+        user: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
+    )
+}
+
+struct BundleLookup: Equatable {
+    let url: URL
+    let status: AppBundleStatus
+    /// Either copy can already own a profile, even when we prefer the other for new launches.
+    let discoveryURLs: [URL]
+}
+
 /// Desktop apps that can run isolated profiles. Each case knows where its app
 /// normally lives and which build can isolate storage per instance.
 enum ManagedApp: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -28,9 +45,25 @@ enum ManagedApp: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var newProfileTitle: String { "New \(name) Profile" }
 
-    var defaultBundleURL: URL {
-        URL(fileURLWithPath: "/Applications", isDirectory: true)
-            .appendingPathComponent(bundleName, isDirectory: true)
+    func bundleURLs(in directories: ApplicationDirectories, override: URL?) -> [URL] {
+        if let override { return [override] }
+        return [directories.system, directories.user].map {
+            $0.appendingPathComponent(bundleName, isDirectory: true)
+        }
+    }
+
+    func locateBundle(in directories: ApplicationDirectories = .standard, override: URL? = nil) -> BundleLookup {
+        let candidates = bundleURLs(in: directories, override: override).map {
+            (url: $0, status: bundleStatus(at: $0))
+        }
+        // Prefer a supported copy. If neither works, explain the installed
+        // build instead of reporting the other folder as empty.
+        let selected = candidates.first { $0.status == .available }
+            ?? candidates.first { $0.status == .unsupported }
+            ?? candidates.first { $0.status == .otherApp }
+            ?? candidates[0]
+        return BundleLookup(url: selected.url, status: selected.status,
+                            discoveryURLs: candidates.filter { $0.status.isApp }.map(\.url))
     }
 
     /// Main executable inside the bundle. Helper processes live elsewhere.
@@ -87,7 +120,7 @@ enum ManagedApp: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func bundleStatus(at bundle: URL) -> AppBundleStatus {
+    private func bundleStatus(at bundle: URL) -> AppBundleStatus {
         guard FileManager.default.fileExists(atPath: bundle.path) else { return .missing }
 
         // Read Info.plist directly: Bundle(url:) caches and would miss an app
